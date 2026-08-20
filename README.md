@@ -1,74 +1,127 @@
-# 📦 Inventory Management System (SQL-Based)
+# Inventory Management System — Corrected Rebuild (Real Dataset)
 
-This project showcases a fully structured SQL-driven solution designed to streamline inventory management. It covers database design, data ingestion, ETL processes, and the generation of meaningful business insights.
+Rebuild of [Sherry58/Inventory-Management-System](https://github.com/Sherry58/Inventory-Management-System),
+run against your actual `inventory_forecasting.csv` (109,500 rows, 5 stores,
+30 products, 4 regions, 4 weather conditions, 4 seasons, 730 days:
+2022-01-01 → 2023-12-31).
 
----
+## The one design bug that mattered most
 
-## 🗂️ Project Components
+Every earlier bug in the original project (syntax errors, typos, wrong
+statement forms) is cosmetic in the sense that fixing it is mechanical.
+This one isn't — it's a genuine data-modeling mistake, confirmed by
+actually checking the real data:
 
-| File Name | Purpose |
-|-----------|---------|
-| `Sample_Tables.sql` | Defines essential tables such as `products`, `suppliers`, `inventory`, and `transactions`. |
-| `Sample_Dataset.sql` | Inserts sample records to replicate real-world inventory scenarios. |
-| `Import.sql` | Handles data import operations along with constraints and foreign key mappings. |
-| `ETL_ Dataset.sql` | Executes ETL processes—extracting raw data, transforming it, and loading it into structured tables. |
-| `Insights _According_To_Data.sql` | Generates analytical insights using SQL (e.g., reorder signals, best-selling products, supplier analysis). |
-| `Deliverables.sql` | Consolidates final outputs including KPIs, summary reports, and business-ready views. |
+```sql
+-- checked: does every store map to exactly one region?
+SELECT store_id, COUNT(DISTINCT region) FROM raw_inventory GROUP BY store_id;
+--  S001 | 4
+--  S002 | 4
+--  S003 | 4
+--  S004 | 4
+--  S005 | 4
+```
 
----
+**Every store appears in all 4 regions.** The original project's
+`dim_region(store_id PRIMARY KEY, region)` — and `Sample_Tables.sql`'s
+`Stores(Store_ID, Region)` — both assume one region per store. That
+assumption is false for this dataset. Region behaves as an independent
+per-row attribute, just like weather or seasonality, not as a property of
+store or product (also verified — no product maps to a single region
+either).
 
-## 🔍 Core Capabilities
+**Fix used throughout this rebuild:** `dim_region(region_id, region)` is
+its own standalone dimension. `fact_inventory` carries `region_id`
+directly as its own foreign key, resolved per row during ETL — not
+looked up through store or product.
 
-- 📐 Structured Database Design for efficient handling of products, suppliers, and transactions  
-- 🔄 Data Processing Pipeline (ETL) to clean and organize raw data  
-- 📊 Analytical SQL Queries for metrics like demand trends, stock levels, and turnover rates  
-- 📦 Inventory Control Logic to support optimization and decision-making  
+## What else was fixed (see `annotated/` for the full line-by-line list)
 
----
+| File | Fatal bugs fixed |
+|---|---|
+| `Import.sql` | Illegal `Holiday/Promotion` column name; `Competitor_Pricing` typed as `integer` (truncates real fractional prices) |
+| `ETL_ Dataset.sql` | `CREATE TABLE ... AS (...)` syntax misuse; dimension tables referenced before creation; `inventrory` typo; missing comma + double PRIMARY KEY in `dim_discount`; `dim_seasonality` actually holding weather columns while a real `dim_weather` table is never created; `dim_discont` INSERT typo; column-count mismatch in that same INSERT; INT-typed id columns that can't hold real values like `"S001"`/`"P0096"` |
+| `Insights _According_To_Data.sql` | `Required_Stocklevel` formula algebraically collapses to `SUM(demand_forecast)` (the `+ inventory_level` cancels the `- inventory_level`); fast/slow-moving queries select from `dim_product`, which has no sales columns; their `RANK()` ordered by product_id text, not by the sales metric being ranked |
+| `Deliverables.sql` | 3 of its 4 stated KPIs (Low Inventory Detection, Inventory Turnover, and all 3 named KPIs) were listed in a comment but never written as SQL; the one implemented query joins to a store-keyed region dimension (the bug above) |
 
-## 🛠️ Execution Guide
+Full line-by-line annotated versions of your **exact original files**,
+with `-- BUG:` / `-- NOTE:` comments marking every issue in place, are in
+`annotated/`. Read those first if you want to practice spotting the bugs
+yourself before looking at the fixed version.
 
-1. Prepare your SQL environment (MySQL, PostgreSQL, or SQLite)  
+## Project structure
 
-2. Run the scripts sequentially:
-   1. Sample_Tables.sql  
-   2. Sample_Dataset.sql  
-   3. Import.sql  
-   4. ETL_ Dataset.sql  
-   5. Insights _According_To_Data.sql  
-   6. Deliverables.sql  
+```
+inventory_management_rebuild/
+├── README.md
+├── annotated/                      -- your original 6 files, bugs marked inline
+│   ├── 01_Import_ANNOTATED.sql
+│   ├── 02_Sample_Dataset_ANNOTATED.sql
+│   ├── 03_Sample_Tables_ANNOTATED.sql
+│   ├── 04_ETL_Dataset_ANNOTATED.sql
+│   ├── 05_Insights_ANNOTATED.sql
+│   └── 06_Deliverables_ANNOTATED.sql
+├── data/
+│   └── inventory_forecasting.csv   -- your real 109,500-row dataset
+└── sql/
+    ├── 01_schema.sql               -- corrected star schema
+    ├── 02_load_staging.sql         -- \copy load instructions + sanity checks
+    ├── 03_etl.sql                  -- corrected, idempotent ETL
+    ├── 04_insights.sql             -- every original insight query, fixed
+    └── 05_deliverables_kpis.sql    -- all 4 promised deliverables, fully built
+```
 
-3. Analyze the results for reporting and insights  
+## Data model
 
----
+```
+                 dim_date
+                     |
+dim_store ---- fact_inventory ---- dim_product
+                 |        |
+           dim_region   dim_weather, dim_seasonality
+```
 
-## 📈 Practical Applications
+`fact_inventory`: `inventory_date, store_id, product_id, region_id,
+weather_id, seasonality_id, inventory_level, units_sold, units_ordered,
+demand_forecast, price, discount, competitor_pricing, holiday_promotion`
+— PK `(inventory_date, store_id, product_id)`, verified duplicate-free
+against the real CSV.
 
-- Minimize excess inventory and avoid stock shortages  
-- Detect product demand patterns  
-- Evaluate supplier performance  
-- Enhance warehouse and supply chain efficiency  
+## How to run it
 
----
+```
+createdb inventory_practice
+psql -d inventory_practice
+\i sql/01_schema.sql
+\cd data
+\copy raw_inventory (date, store_id, product_id, category, region, inventory_level, units_sold, units_ordered, demand_forecast, price, discount, weather_condition, holiday_promotion, competitor_pricing, seasonality) FROM 'inventory_forecasting.csv' WITH (FORMAT csv, HEADER true)
+\cd ..
+\i sql/02_load_staging.sql
+\i sql/03_etl.sql
+\i sql/04_insights.sql
+\i sql/05_deliverables_kpis.sql
+```
 
-## 🧰 Technologies
+Everything is idempotent — safe to re-run any file from scratch.
 
-- SQL (Standard SQL)  
-- Database Systems: MySQL / PostgreSQL / SQLite  
-- Visualization (optional): Excel, Power BI  
+## Verifying your own output artifacts against this rebuild
 
----
+Your `Net_Revenue_by_Category.txt`, `OutsellingProducts_*.txt`, and the
+category bar chart were generated against the **full** `inventory` table
+(109,500 rows), not the 250-row sample the project's own execution order
+suggests. Once you run `04_insights.sql` Q2 here, your `net_revenue`
+numbers should match `Net_Revenue_by_Category.txt` if your original
+(unshared) fixed version used the same understocked-rows filter. If they
+don't match exactly, that's a good debugging exercise: compare the two
+queries' `WHERE` clauses and aggregation logic line by line.
 
-## ✅ Project Outputs
+## Practice ideas
 
-- Relational schema design  
-- Populated sample datasets  
-- ETL workflows  
-- Insight-driven SQL queries and KPIs  
-- Consolidated results (Deliverables.sql)  
-
----
-
-## 📝 Usage Rights
-
-This project is intended for educational and non-commercial purposes. Attribution is appreciated.
+- Run `EXPLAIN ANALYZE` on Q3/Q4 in `04_insights.sql` before and after
+  dropping `idx_fact_inventory_stock_vs_demand`.
+- Add a proper reorder-point formula to `vw_low_inventory` using rolling
+  demand variability instead of the flat 20% heuristic.
+- Turn `vw_inventory_turnover` into a monthly (not all-time) metric using
+  `DATE_TRUNC('month', inventory_date)`.
+- Add a week-over-week stockout-rate trend using `LAG()` over
+  `vw_stockout_rate_by_store`, bucketed by week.
